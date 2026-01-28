@@ -1,0 +1,315 @@
+---
+title: "BiBeR Education Dashboard"
+format:
+  html:
+    self-contained: true
+  dashboard:
+    theme: cosmo
+execute:
+  
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+
+# Load libraries
+library(tidyverse)
+library(plotly)
+library(leaflet)
+library(sf)
+library(DT)
+
+# Load data from parent directory (where plotting.R is)
+setwd("..") # Go up one level from Shinylive to ShinyApp
+source("plotting.R")
+```
+
+# Übersicht {.sidebar}
+
+**BiBeR Education Dashboard**
+
+Visualisierung von Bildungsdaten in Deutschland.
+
+---
+
+```{r}
+latest_year <- max(agg_total_by_year$Schuljahr, na.rm = TRUE)
+latest_count <- agg_total_by_year %>%
+  filter(Schuljahr == latest_year) %>%
+  pull(total_count)
+```
+
+**Gesamtzahl Schüler (`r latest_year`):**
+
+`r format(latest_count, big.mark = ".")`
+
+---
+
+**Zeitraum:** 1998-2023
+
+**Letztes Update:** `r format(Sys.Date(), "%d.%m.%Y")`
+
+# Zeitreihen
+
+## Row {height=60%}
+
+```{r}
+#| title: Entwicklung der Schülerzahlen
+
+fig <- plot_ly(
+  agg_total_by_year,
+  x = ~Schuljahr,
+  y = ~total_count,
+  type = 'scatter',
+  mode = 'lines+markers',
+  line = list(color = '#0d6efd', width = 3),
+  marker = list(size = 8, color = '#0d6efd'),
+  text = ~paste("Jahr:", Schuljahr, "<br>Schüler:", format(total_count, big.mark = ".")),
+  hoverinfo = 'text'
+) %>%
+  layout(
+    xaxis = list(title = "Schuljahr"),
+    yaxis = list(title = "Anzahl Schüler"),
+    hovermode = 'closest'
+  )
+
+fig
+```
+
+## Row {height=40%}
+
+### Column {width=50%}
+
+```{r}
+#| title: Nach Geschlecht
+
+fig2 <- plot_ly(
+  agg_gender_by_year,
+  x = ~Schuljahr,
+  y = ~total_count,
+  color = ~geschlecht,
+  colors = c('#d62728', '#1f77b4'),
+  type = 'scatter',
+  mode = 'lines+markers',
+  text = ~paste("Jahr:", Schuljahr, "<br>", geschlecht, ":", format(total_count, big.mark = ".")),
+  hoverinfo = 'text'
+) %>%
+  layout(
+    xaxis = list(title = "Schuljahr"),
+    yaxis = list(title = "Anzahl Schüler"),
+    legend = list(title = list(text = 'Geschlecht'))
+  )
+
+fig2
+```
+
+### Column {width=50%}
+
+```{r}
+#| title: Nach Schulart (Auswahl)
+
+# Get last 5 years and top 8 school types
+recent_years <- tail(sort(unique(agg_schulart_by_year$Schuljahr)), 5)
+top_schularten_names <- agg_schulart_by_year %>%
+  group_by(schulart) %>%
+  summarise(avg = mean(total_count, na.rm = TRUE)) %>%
+  arrange(desc(avg)) %>%
+  head(8) %>%
+  pull(schulart)
+
+plot_data <- agg_schulart_by_year %>%
+  filter(Schuljahr %in% recent_years, schulart %in% top_schularten_names)
+
+fig3 <- plot_ly(
+  plot_data,
+  x = ~Schuljahr,
+  y = ~total_count,
+  color = ~schulart,
+  type = 'scatter',
+  mode = 'lines+markers',
+  text = ~paste(schulart, "<br>Jahr:", Schuljahr, "<br>Schüler:", format(total_count, big.mark = ".")),
+  hoverinfo = 'text'
+) %>%
+  layout(
+    xaxis = list(title = "Schuljahr"),
+    yaxis = list(title = "Anzahl Schüler"),
+    legend = list(title = list(text = 'Schulart'))
+  )
+
+fig3
+```
+
+# Karten
+
+## Row
+
+### Column {.tabset}
+
+#### Bundesländer Karte
+
+```{r}
+#| title: Schülerzahl nach Bundesländern
+
+if (!is.null(map_land_data) && nrow(map_land_data) > 0) {
+  # Get latest year
+  latest_year_map <- max(map_land_data$Jahr_num, na.rm = TRUE)
+  map_data_current <- map_land_data %>%
+    filter(Jahr_num == latest_year_map, !is.na(schueler_total), schueler_total > 0)
+  
+  if (nrow(map_data_current) > 0) {
+    # Create color palette
+    pal <- colorNumeric(
+      palette = "YlOrRd",
+      domain = map_data_current$schueler_total
+    )
+    
+    # Create map
+    leaflet(map_data_current, height = 600) %>%
+      addProviderTiles(providers$CartoDB.Positron) %>%
+      setView(lng = 10, lat = 51.2, zoom = 6) %>%
+      addPolygons(
+        fillColor = ~pal(schueler_total),
+        fillOpacity = 0.7,
+        color = "white",
+        weight = 2,
+        opacity = 1,
+        highlight = highlightOptions(
+          weight = 3,
+          color = "#666",
+          fillOpacity = 0.9,
+          bringToFront = TRUE
+        ),
+        label = ~sprintf(
+          "<strong>%s</strong><br/>Jahr: %s<br/>Schüler: %s",
+          Name,
+          Jahr_label,
+          format(schueler_total, big.mark = ".")
+        ) %>% lapply(htmltools::HTML)
+      ) %>%
+      addLegend(
+        "bottomright",
+        pal = pal,
+        values = ~schueler_total,
+        title = paste("Schüler", latest_year_map),
+        labFormat = labelFormat(big.mark = ".")
+      )
+  } else {
+    htmltools::HTML("<p>Keine Kartendaten verfügbar</p>")
+  }
+} else {
+  htmltools::HTML("<p>Kartendaten konnten nicht geladen werden</p>")
+}
+```
+
+#### Kreise Karte
+
+```{r}
+#| title: Schülerzahl nach Kreisen
+
+if (!is.null(map_kreis_data) && nrow(map_kreis_data) > 0) {
+  latest_year_kreis <- max(map_kreis_data$Jahr_num, na.rm = TRUE)
+  map_kreis_current <- map_kreis_data %>%
+    filter(Jahr_num == latest_year_kreis, !is.na(schueler_total), schueler_total > 0)
+  
+  if (nrow(map_kreis_current) > 0) {
+    pal_kreis <- colorNumeric(
+      palette = "Reds",
+      domain = map_kreis_current$schueler_total
+    )
+    
+    leaflet(map_kreis_current, height = 600) %>%
+      addProviderTiles(providers$CartoDB.Positron) %>%
+      setView(lng = 10, lat = 51.2, zoom = 6) %>%
+      addPolygons(
+        fillColor = ~pal_kreis(schueler_total),
+        fillOpacity = 0.7,
+        color = "white",
+        weight = 1,
+        opacity = 1,
+        highlight = highlightOptions(
+          weight = 2,
+          color = "#666",
+          fillOpacity = 0.9,
+          bringToFront = TRUE
+        ),
+        label = ~sprintf(
+          "<strong>%s</strong><br/>Jahr: %s<br/>Schüler: %s",
+          Name,
+          Jahr_label,
+          format(schueler_total, big.mark = ".")
+        ) %>% lapply(htmltools::HTML)
+      ) %>%
+      addLegend(
+        "bottomright",
+        pal = pal_kreis,
+        values = ~schueler_total,
+        title = paste("Schüler", latest_year_kreis),
+        labFormat = labelFormat(big.mark = ".")
+      )
+  } else {
+    htmltools::HTML("<p>Keine Kreisdaten verfügbar</p>")
+  }
+} else {
+  htmltools::HTML("<p>Kreisdaten konnten nicht geladen werden</p>")
+}
+```
+
+#### Top 10 Regionen
+
+```{r}
+#| title: Top 10 Bundesländer
+
+if (!is.null(map_land_data) && nrow(map_land_data) > 0) {
+  latest_year_top <- max(map_land_data$Jahr_num, na.rm = TRUE)
+  
+  top_10 <- map_land_data %>%
+    st_drop_geometry() %>%
+    filter(Jahr_num == latest_year_top) %>%
+    arrange(desc(schueler_total)) %>%
+    head(10)
+  
+  plot_ly(
+    top_10,
+    x = ~schueler_total,
+    y = ~reorder(Name, schueler_total),
+    type = 'bar',
+    orientation = 'h',
+    marker = list(color = '#0d6efd'),
+    text = ~paste(Name, ":", format(schueler_total, big.mark = "."), "Schüler"),
+    hoverinfo = 'text'
+  ) %>%
+    layout(
+      xaxis = list(title = "Anzahl Schüler"),
+      yaxis = list(title = ""),
+      margin = list(l = 150)
+    )
+} else {
+  htmltools::HTML("<p>Daten nicht verfügbar</p>")
+}
+```
+
+# Daten
+
+```{r}
+#| title: Datentabelle - Schülerzahlen
+
+agg_total_by_year %>%
+  mutate(
+    `Anzahl Schüler` = format(total_count, big.mark = ".")
+  ) %>%
+  select(Schuljahr, `Anzahl Schüler`) %>%
+  datatable(
+    options = list(
+      pageLength = 25,
+      language = list(
+        url = '//cdn.datatables.net/plug-ins/1.10.11/i18n/German.json'
+      )
+    ),
+    filter = "top",
+    class = 'cell-border stripe',
+    rownames = FALSE
+  )
+```
